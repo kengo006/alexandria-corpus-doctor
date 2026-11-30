@@ -15,21 +15,23 @@ THE CRITERION IS MORPHOLOGICAL POSSIBILITY, NOT FREQUENCY RATIO:
                             cannot be a legal two-word sequence
   `p eople` -> neither "p" nor "eople" is a word -> merge.
   `a round` -> both are words -> LEAVE IT.
-  A single letter followed by a word is left alone, even when the letter is
-  not a word: `t hose`, `t hat`, `w hen` stay as they are, as `a re-valuation`
-  does. Upstream narrowed this after `a re-valuation` became `are-valuation`;
-  v0.5.2 and earlier joined `t hose` into `those`. These sites are not one of
-  the nine guards below: they are listed under [left alone] for a human to
-  repair.
+  A single letter followed by a word of your corpus is left alone, even when
+  the letter is not a word: `t hose`, `t hat`, `w hen` stay as they are (when
+  `hose`, `hat`, `hen` are words in your corpus), as `a re-valuation` does.
+  Upstream narrowed this after `a re-valuation` became `are-valuation`; v0.5.2
+  and earlier joined `t hose` into `those`. These sites are not one of the nine
+  guards below; the report lists them separately, under "not joined by the base
+  rules", for a human to repair.
   Frequency-ratio criteria (freq[ab] > 3*freq[a]) necessarily fail on cases
   like `la rge` / `p eople` where the prefix is itself a common word — that is
   exactly why the standard approach cannot repair them.
 
 THE GUARDS. Every wrong join this tool can make produces a real word (LESSONS
 #15), so no downstream gate will ever flag it. Each guard below exists because
-the upstream instance made that wrong join, and each one counts what it
-stopped, printed at the end: "more conservative" and "blocked a legitimate
-repair" look identical in a report that only counts merges.
+the upstream instance made that wrong join, and each one counts the sites it
+stopped that would otherwise have been joined, printed at the end: "more
+conservative" and "blocked a legitimate repair" look identical in a report that
+only counts merges.
   1 apostrophe, also when spaced: `one ' s own` must not become `one ' sown`
   2 digit on the left: `1920s and` is `s` + `and` to a letters-only tokenizer
   3 a hyphen with no break evidence: `pre-emptively` is printed that way
@@ -54,13 +56,15 @@ Usage:
                               [--full]
   python repair_wordsplits.py --self-test
   --file selects files by substring of the path, bypassing the file-level
-  threshold (already-half-repaired files are otherwise a blind spot: 13
-  `demo cratic` sites once hid below the floor). Repeat it for several files;
-  a comma is part of the value, because file names contain commas.
+  threshold and the 500-token minimum (already-half-repaired files are
+  otherwise a blind spot: 13 `demo cratic` sites once hid below the floor).
+  Repeat it for several files; a comma is part of the value, because file
+  names contain commas. A --file that matches no file stops the run.
   --deny adds named pairs, one per line: left<TAB>right<TAB>why. The why is
   required: an entry nobody can check is an entry nobody can remove.
   --preview writes repaired copies elsewhere so you can read BEFORE applying.
-  --full lists every blocked pair instead of the top 25 per guard.
+  --full lists every blocked pair instead of the top 25 per guard, and every
+  ambiguous pair instead of the first four per file.
 
 Files are written back byte for byte except where a join removes a separator:
 line endings are kept as they were (CRLF stays CRLF), and a file that is not
@@ -150,6 +154,7 @@ _FW_XX = set(
 HYPHENS = "‐‑‒–—­-"
 SOFT_HYPHEN = chr(0xAD)
 
+BASE_RULES = ["single letter after a word", "single letter before a word"]
 GUARDS = ["1 apostrophe (also spaced)", "2 digit on the left", "3 hyphen without break evidence",
           "4 right fragment hyphenated, left is a word", "5 foreign-language context",
           "6 initials", "7 two single letters", "8 letter-spaced run touching a fragment",
@@ -187,8 +192,11 @@ def write_exact(path, text):
 def load_deny(paths):
     deny = dict(DENY_JOIN)
     for path in paths or []:
-        for n, line in enumerate(open(path, encoding="utf-8"), 1):
-            line = line.rstrip("\r\n")
+        try:
+            lines = open(path, encoding="utf-8-sig").read().splitlines()   # -sig: a BOM is not part of line 1
+        except UnicodeDecodeError:
+            sys.exit(f"{path}: not valid UTF-8")
+        for n, line in enumerate(lines, 1):
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             parts = line.split("\t")
@@ -300,6 +308,7 @@ def main(argv=None):
         return n / len(t) * 1000
 
     targets = []
+    n_selected = 0
     for p in allf:
         rel = os.path.relpath(p, args.corpus)
         if only and not any(x in rel.lower() for x in only):
@@ -309,13 +318,20 @@ def main(argv=None):
             continue
         sp = splitpair(s)
         # --file bypasses the floor: files already repaired below 5 permille
-        # are otherwise a permanent blind spot for their remaining sites.
-        if sp is not None and (sp >= 5.0 or only):
+        # are otherwise a permanent blind spot for their remaining sites. It also
+        # takes files under 500 tokens, which have no splitpair rate at all.
+        if only:
+            n_selected += 1
+            targets.append((sp if sp is not None else 0.0, p, rel))
+        elif sp is not None and sp >= 5.0:
             targets.append((sp, p, rel))
+    if only and not n_selected:
+        sys.exit(f"--file matched no file: {args.file}")
     targets.sort(reverse=True)
     print(f"targets: {len(targets)} files ({'APPLY' if args.apply else 'dry-run'})\n")
 
     blocked = {g: Counter() for g in GUARDS}
+    held = {r: Counter() for r in BASE_RULES}
     grand = Counter()
     for sp0, p, rel in targets:
         s = rd_exact(p)
@@ -352,7 +368,8 @@ def main(argv=None):
                     nxt = (toks[j + 1].group(0) if j + 1 < len(toks)
                            and text[toks[j].end():toks[j + 1].start()] == " " else "")
                     if any(len(t) == 2 and t.islower() and t not in SHORT_REAL for t in (prev, nxt)):
-                        blocked[GUARDS[7]][f"{prev}|<{' '.join(t.group(0) for t in toks[i:j + 1])}>|{nxt}"] += 1
+                        if freq[run.lower()] >= MERGE_MIN:          # count only what would have been collapsed
+                            blocked[GUARDS[7]][f"{prev}|<{' '.join(t.group(0) for t in toks[i:j + 1])}>|{nxt}"] += 1
                         i = j + 1
                         continue
                     if freq[run.lower()] >= MERGE_MIN:   # collapse only into a real word
@@ -379,17 +396,16 @@ def main(argv=None):
             (nothing around the hyphen) is printed that way; `discrimi- nated`
             is a break the extractor folded into a space. The normalization
             above erases exactly that difference, so it is read first. A soft
-            hyphen (U+00AD) is never punctuation, only a permitted break."""
+            hyphen (U+00AD) is never punctuation, only a permitted break.
+            Returns (processable, guard 3 applies)."""
             break_evidence = any(c in " \t\n\r" for c in sep) or SOFT_HYPHEN in sep
             norm = "".join("-" if c in HYPHENS else (" " if c in " \t\n\r" else c) for c in sep)
             norm = re.sub(r" +", " ", norm)
             if norm.strip("-") not in ("", " "):
                 return False, False
-            has_hyphen = "-" in norm
-            if has_hyphen and not break_evidence:
-                blocked[GUARDS[2]][sep] += 1
+            if "-" in norm and not break_evidence:
                 return False, True
-            return (norm in ("", " ", "-", " -", "- ", " - ")), has_hyphen
+            return (norm in ("", " ", "-", " -", "- ", " - ")), False
 
         def repair_once(text):
             toks = list(TOKEN.finditer(text))
@@ -400,32 +416,12 @@ def main(argv=None):
                 sep = text[m1.end():m2.start()]
                 if len(sep.replace("\r\n", "\n")) > 4:
                     i += 1; continue
-                ok, has_hyphen = classify_sep(sep)
-                if not ok:
+                ok, g3 = classify_sep(sep)
+                if not ok and not g3:
                     i += 1; continue
                 a, b = m1.group(0), m2.group(0)
-                # Guard 1: the s of `the author's own` must not merge forward — and
-                # extraction often spaces the apostrophe (`one ' s own`), so look past
-                # the spaces. Measured upstream, every join this blocked was a
-                # possessive turned into a real word (`sown`, `sand`, `slate`, `snow`).
-                back = text[:m1.start()].rstrip(" \t")
-                if back and back[-1] in "'’":
-                    blocked[GUARDS[0]][f"{a}|{b}"] += 1
-                    i += 1; continue
-                # Guard 2: the tokenizer drops digits, so `1920s and` reads as `s` + `and`.
-                if m1.start() > 0 and text[m1.start() - 1].isdigit():
-                    blocked[GUARDS[1]][f"{a}|{b}"] += 1
-                    i += 1; continue
                 j = (a + b).lower()
                 aw, bw = is_word(a), is_word(b)
-                # Guard 4: `the re-contact` -> `there-contact`. A hyphen right after the
-                # second token makes it a prefix, not a fragment. Only when the left
-                # token is a word and the separator holds no line break: a break is
-                # itself the evidence (`com<NL>pliant`), whatever follows.
-                if (aw and "\n" not in sep and "\r" not in sep
-                        and m2.end() < len(text) and text[m2.end()] in HYPHENS):
-                    blocked[GUARDS[3]][f"{a}|{b}-"] += 1
-                    i += 1; continue
                 # Third layer of contamination defense (bought with 13 missed
                 # `demo cratic` sites): `cratic` fragments spread across 40+
                 # damaged files, so even DF got polluted. When both sides pass
@@ -435,28 +431,54 @@ def main(argv=None):
                 # the same league as their parts and never trigger this.
                 overwhelming = freq[j] > 10 * min(freq[a.lower()], freq[b.lower()])
                 base = freq[j] >= MERGE_MIN and (not (aw and bw) or overwhelming)
-                why = None
-                if base:
-                    if len(b) == 1 and aw:
-                        why = "single letter after a word"            # Robert E / of T
-                    elif len(a) == 1 and len(b) == 1:
-                        why = GUARDS[6]                               # a n d / T h e
-                    elif len(a) == 1 and bw:
-                        why = "single letter before a word"           # B and / a re-valuation
-                    elif (len(b) == 1 and b.isupper()) or (len(a) == 1 and a.isupper() and b[:1].isupper()):
-                        why = GUARDS[5]                               # Arie W / H Ennis
-                    elif (a.lower(), b.lower()) in deny:
-                        why = GUARDS[8]
-                    elif context_is_foreign(text, m1.start()):
-                        why = GUARDS[4]
-                if why in blocked:
-                    blocked[why][f"{a}|{b} -> {j}"] += 1
+                # Guard 1: the s of `the author's own` must not merge forward — and
+                # extraction often spaces the apostrophe (`one ' s own`), so look past
+                # the spaces (a short window: slicing the whole prefix for every pair
+                # makes a long file quadratic). Measured upstream, every join this
+                # blocked was a possessive turned into a real word (`sown`, `sand`).
+                back = text[max(0, m1.start() - 64):m1.start()].rstrip(" \t")
+                if g3:
+                    why = GUARDS[2]
+                elif back and back[-1] in "'’":
+                    why = GUARDS[0]
+                # Guard 2: the tokenizer drops digits, so `1920s and` reads as `s` + `and`.
+                elif m1.start() > 0 and text[m1.start() - 1].isdigit():
+                    why = GUARDS[1]
+                # Guard 4: `the re-contact` -> `there-contact`. A hyphen right after the
+                # second token makes it a prefix, not a fragment. Only when the left
+                # token is a word and the separator holds no line break: a break is
+                # itself the evidence (`com<NL>pliant`), whatever follows.
+                elif (aw and "\n" not in sep and "\r" not in sep
+                        and m2.end() < len(text) and text[m2.end()] in HYPHENS):
+                    why = GUARDS[3]
+                elif not base:
+                    why = None
+                elif len(b) == 1 and aw:
+                    why = BASE_RULES[0]                               # Robert E / of T
+                elif len(a) == 1 and len(b) == 1:
+                    why = GUARDS[6]                                   # a n d / T h e
+                elif len(a) == 1 and bw:
+                    why = BASE_RULES[1]                               # B and / t hose
+                elif (len(b) == 1 and b.isupper()) or (len(a) == 1 and a.isupper() and b[:1].isupper()):
+                    why = GUARDS[5]                                   # Arie W / H Ennis
+                elif (a.lower(), b.lower()) in deny:
+                    why = GUARDS[8]
+                elif context_is_foreign(text, m1.start()):
+                    why = GUARDS[4]
+                else:
+                    why = None
+                # Count a stop only where the pair would otherwise have been joined:
+                # a possessive `s` before `book` is not a stop when `sbook` is no word.
+                if base and why is not None:
+                    (blocked[why] if why in blocked else held[why])[f"{a}|{b} -> {j}"] += 1
                 if base and why is None:
                     merges.append((m1.end(), m2.start(), ""))
                     stat["merged"] += 1
                     examples[f"{a}[{sep.replace(chr(13), '').replace(chr(10), '<NL>')}]{b} -> {j}"] += 1
                     i += 2
                     continue
+                if why is not None:
+                    i += 1; continue
                 if freq[j] >= MERGE_MIN:
                     skipped[f"{a}|{b}"] += 1
                 i += 1
@@ -480,7 +502,9 @@ def main(argv=None):
         for k, v in examples.most_common(5):
             print(f"        {v:>4}x  {k}")
         if skipped:
-            print(f"        [left alone] {'  '.join(f'{k}({v})' for k, v in skipped.most_common(4))}")
+            shown = skipped.most_common(None if args.full else 4)
+            more = "" if args.full or len(skipped) <= 4 else f"  ... {len(skipped) - 4} more (--full)"
+            print(f"        [left alone] {'  '.join(f'{k}({v})' for k, v in shown)}{more}")
         if args.preview:
             os.makedirs(args.preview, exist_ok=True)
             write_exact(os.path.join(args.preview, os.path.basename(rel)), new)
@@ -497,9 +521,10 @@ def main(argv=None):
     print(f"\ntotal merges: {grand['merged']:,}  display words: {grand['runs']:,}  "
           f"files changed: {grand['files changed']:,}"
           + (f"  skipped (not UTF-8): {grand['skipped']}" if grand["skipped"] else ""))
-    for g in GUARDS:
-        c = blocked[g]
-        print(f"  guard {g}: blocked {sum(c.values())} at {len(c)} distinct pairs")
+    print("sites that would have been joined, and were not:")
+    for label, c in [(f"guard {g}", blocked[g]) for g in GUARDS] + \
+                    [(f"not joined by the base rules: {r}", held[r]) for r in BASE_RULES]:
+        print(f"  {label}: {sum(c.values())} at {len(c)} distinct pairs")
         for k, v in c.most_common(None if args.full else 25):
             print(f"       {v:>4}x  {k}")
         if not args.full and len(c) > 25:
@@ -514,10 +539,13 @@ def main(argv=None):
 # Self-test: a synthetic corpus with one case per guard, plus the repairs the
 # guards must not stop. Word frequencies are planted so that each guard has a
 # wrong join to stop (the dictionary would accept every one of them). Cases are
-# drawn from wrong joins the upstream instance actually made.
+# drawn from wrong joins the upstream instance actually made. Each case sits in
+# a file of its own: on shared lines, one guard's context (a French line) can
+# stop the case written for another, and the test would pass with that other
+# guard deleted.
 # ---------------------------------------------------------------------------
 _VOCAB = ("political people democracy democratic sown sand preemptively discriminated there are "
-          "lessens toward infractions arousing chapter mari nd hennis guardrail "
+          "lessens toward infractions arousing chapter mari nd hennis guardrail those hose "
           "the of and to in that is was for as with it not on be by this from at or an he his her").split()
 _FILLER = ("the people of the democracy were political and the democratic people said that it was "
            "for them to be with it on this and that from the start or at the end").split()
@@ -548,6 +576,8 @@ _CASES = {
     "guard 7: two single letters": ("x a n d y", "x a n d y"),
     "guard 8: run touching a fragment": ("hu m a r i rights", "hu m a r i rights"),
     "guard 9: built-in named pair": ("in fractions of a second", "in fractions of a second"),
+    "base rule: a single letter before a word (t hose)": ("t hose people", "t hose people"),
+    "base rule: a single letter after a word (the m)": ("they told the m all", "they told the m all"),
     "collapses a display word": ("C H A P T E R one", "CHAPTER one"),
 }
 _DENY_CASE = ("the guard rail held", "the guard rail held")   # run on its own, with --deny
@@ -563,23 +593,42 @@ def run_cases(script):
         os.makedirs(corpus)
         for k in range(30):
             write_exact(os.path.join(corpus, f"clean_{k:02d}.txt"), _clean_text(k))
-        target = "\n".join(line for line, _ in _CASES.values()) + "\n" + _PAD + "\n"
-        write_exact(os.path.join(corpus, "target_lines.txt"), target)
+        for n, (line, _) in enumerate(_CASES.values()):
+            write_exact(os.path.join(corpus, f"case_{n:02d}.txt"), line + "\n" + _PAD + "\n")
         out = os.path.join(tmp, "preview")
-        r = subprocess.run(py + ["--corpus", corpus, "--file", "target_lines", "--preview", out],
+        r = subprocess.run(py + ["--corpus", corpus, "--file", "case_", "--preview", out],
                            capture_output=True, env=env)
-        got_path = os.path.join(out, "target_lines.txt")
-        got = open(got_path, encoding="utf-8").read().split("\n") if os.path.exists(got_path) else []
-        for (name, (_, want)), line in zip(_CASES.items(), got + [""] * len(_CASES)):
+        for n, (name, (_, want)) in enumerate(_CASES.items()):
+            gp = os.path.join(out, f"case_{n:02d}.txt")
+            line = open(gp, encoding="utf-8").read().split("\n")[0] if os.path.exists(gp) else "(no output)"
             res.append((name, line == want, f"got {line!r}"))
         if r.returncode != 0:
             res.append(("cases run", False, r.stderr.decode("utf-8", "replace")[-300:]))
-        os.remove(os.path.join(corpus, "target_lines.txt"))
+        # Every guard, and the single-letter base rule, reports at least one stop.
+        report = r.stdout.decode("utf-8", "replace")
+        silent = [g for g in GUARDS[:8] + BASE_RULES
+                  if not re.search(re.escape(g) + r": [1-9]", report)]
+        res.append(("each guard counts its stop", not silent, f"reported 0 for {silent}"))
+        for n in range(len(_CASES)):
+            os.remove(os.path.join(corpus, f"case_{n:02d}.txt"))
+
+        # --file takes a file under 500 tokens, and stops when it selects nothing.
+        write_exact(os.path.join(corpus, "short_case.txt"), "the polit ical order\n")
+        out4 = os.path.join(tmp, "preview4")
+        subprocess.run(py + ["--corpus", corpus, "--file", "short_case", "--preview", out4],
+                       capture_output=True, env=env)
+        p4 = os.path.join(out4, "short_case.txt")
+        line = open(p4, encoding="utf-8").read().split("\n")[0] if os.path.exists(p4) else "(no output)"
+        res.append(("--file takes a short file", line == "the political order", f"got {line!r}"))
+        os.remove(os.path.join(corpus, "short_case.txt"))
+        r = subprocess.run(py + ["--corpus", corpus, "--file", "no_such_file"], capture_output=True, env=env)
+        res.append(("--file matching nothing stops", r.returncode != 0 and b"matched no file" in r.stderr,
+                    f"exit {r.returncode}"))
 
         # A named pair from a --deny file (left<TAB>right<TAB>why).
         write_exact(os.path.join(corpus, "deny_case.txt"), _DENY_CASE[0] + "\n" + _PAD + "\n")
         deny = os.path.join(tmp, "deny.tsv")
-        write_exact(deny, "# test entry\nguard\trail\tprinted as two words\n")
+        write_exact(deny, "\ufeff# test entry, saved with a BOM\nguard\trail\tprinted as two words\n")
         out3 = os.path.join(tmp, "preview3")
         subprocess.run(py + ["--corpus", corpus, "--file", "deny_case", "--deny", deny, "--preview", out3],
                        capture_output=True, env=env)

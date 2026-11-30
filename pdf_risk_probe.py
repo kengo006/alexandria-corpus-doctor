@@ -22,7 +22,9 @@ Verdict 3 has three signals: the producer string names an OCR product; text
 drawn in GlyphLessFont (the invisible font of a hidden OCR layer); or font
 names in Acrobat ClearScan's pattern, `Fd<digits>-Identity-H`, which catch the
 ClearScan files whose producer string says something else (an "Image
-Conversion Plug-in", for one). A GlyphLessFont that is merely present does not
+Conversion Plug-in", for one). The font-name signal fires when the first eight
+sampled pages use at least four fonts and at least 80% of them have such
+names; a smaller or mixed font set is not flagged by it. A GlyphLessFont that is merely present does not
 count: born-digital files from some layout software carry it on every page and
 draw nothing with it, and counting its presence called them legacy OCR.
 

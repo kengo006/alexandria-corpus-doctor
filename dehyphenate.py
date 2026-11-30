@@ -85,8 +85,11 @@ def build_dict(root):
 def load_deny(paths):
     deny = {}
     for path in paths or []:
-        for n, line in enumerate(open(path, encoding="utf-8"), 1):
-            line = line.rstrip("\r\n")
+        try:
+            lines = open(path, encoding="utf-8-sig").read().splitlines()   # -sig: a BOM is not part of line 1
+        except UnicodeDecodeError:
+            sys.exit(f"{path}: not valid UTF-8")
+        for n, line in enumerate(lines, 1):
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             parts = line.split("\t")
@@ -252,7 +255,7 @@ def run_cases(script):
         # --deny keeps a listed form as it is; the unlisted one beside it is still joined.
         open(os.path.join(corpus, "d_case.txt"), "wb").write(b"the deliber-\nation and the polit-\nical\n")
         deny = os.path.join(tmp, "deny.tsv")
-        open(deny, "wb").write(b"deliber-ation\tthis book prints it hyphenated\n")
+        open(deny, "wb").write("\ufeff# saved with a BOM\ndeliber-ation\tthis book prints it hyphenated\n".encode())
         subprocess.run(py + ["--corpus", corpus, "--file", "d_case", "--deny", deny, "--apply",
                              "--backup", os.path.join(tmp, "bak3")], capture_output=True, env=env)
         got = open(os.path.join(corpus, "d_case.txt"), "rb").read()

@@ -4,6 +4,46 @@ Versioning note: this project starts at v0.1, matching the convention of its
 sibling repos — early versions that work but have not yet survived outside
 their home corpus.
 
+## v0.6.1 — 2026-11-30 · Self-tests that fail when a guard is removed
+
+An outside review of v0.6 found two self-tests that still passed with the behaviour they named deleted, and
+several places where the documentation said more than the code did. Each fix below was checked the same way:
+delete the guard or the behaviour, run `--self-test`, and see a case fail.
+
+- **`repair_wordsplits.py --self-test` puts each case in a file of its own.** On shared lines, the French case
+  stopped the initials case through guard 5, so the test passed with guard 6 deleted. It now also checks that
+  each guard reports at least one stop, and covers both single-letter rules (`t hose`, `the m`), a short file
+  selected with `--file`, and a `--file` that matches nothing: 24 cases. Deleting any of the nine guards,
+  either single-letter rule, or any of six file-handling behaviours makes it fail (17 deletions tried).
+- **`unglue_words.py --self-test` approves the tokens its guards protect.** The URL and prefix cases were not
+  approved, so they stayed unsplit with both guards deleted, and the different-split case used a token the tool
+  cannot segment. Each is now approved with the split the tool proposes, so only the guard, or the exact-match
+  rule, keeps the line as it was, and the report's "not proposed" counts are checked: 12 cases. Nine deletions
+  tried, all caught.
+- **The address guard in `unglue_words.py` now covers what v0.6 said it did.** v0.6 missed the name part of an
+  e-mail address, URL paths with characters such as `_`, `?` or `%`, URLs whose scheme was more than 48
+  characters back, and domains outside twelve listed endings. A token is now left alone after `http://`,
+  `https://`, `www.` or `@` with no space in between (within 200 characters), when it is followed by `@`, or when
+  it is followed by a dot and letters. The last rule also leaves a glued sentence end (`endofthestory.The`) alone.
+- **Guard counts in `repair_wordsplits.py` count only sites that would otherwise have been joined.** v0.6
+  counted every possessive `s`, every `1920s` and every in-line hyphen, joinable or not. The single-letter rules
+  are reported separately ("not joined by the base rules") instead of under `[left alone]`, which now holds only
+  pairs whose halves are both words; `--full` lists all of them.
+- **`corpus_health.py` gate 3** counts the characters drawn in GlyphLessFont, as `pdf_risk_probe.py` does since
+  v0.6. A file that carries the font and draws nothing with it was counted as carrying an OCR layer, and reported
+  as an unhandled dual layer when its text layer looked weak; it is now listed apart and not counted.
+- `repair_wordsplits.py --file` also takes files under 500 tokens, and stops when it matches no file. Guard 1 no
+  longer copies the whole text before every pair.
+- `--deny` and `--approve` files may start with a byte-order mark; a list file that is not UTF-8 stops the run
+  with its name. `unglue_words.py --exclude` is repeatable and no longer splits on commas.
+- `ligature_and_encoding.py --mixed-script` stops on a folder that does not exist, and labels its offsets as
+  character positions.
+- `examples/approved_splits.tsv` has one line per token (9); an approval covers every occurrence of its token.
+- README: `t hose` is no longer the example of a join (v0.6 stopped making it); the write-back promise names the
+  three word-repair tools it covers and says how `add_page_markers.py` and `fix_pipeline.py` rewrite a file; the Quickstart's dry run prints the commonest merges, not every one. `pdf_risk_probe.py`
+  states its ClearScan thresholds. LESSONS #20 says "token by token".
+- This patch changes behaviour, so it gets a release tag.
+
 ## v0.6 — 2026-11-30 · The guards upstream learned, and writing back only what changed
 
 The repair tools were ported from the upstream instance in July and had not followed it since. Upstream kept

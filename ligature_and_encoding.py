@@ -328,6 +328,9 @@ if __name__ == "__main__":
     if sys.argv[1] == "--self-test":
         sys.exit(self_test())
     root = sys.argv[1]
+    if not Path(root).is_dir():
+        print(f"not a folder: {root}", file=sys.stderr)
+        sys.exit(2)
     if "--mixed-script" in sys.argv:
         rows = scan_mixed_script(root)
         n = sum(len(h) for _, h in rows)
@@ -338,7 +341,7 @@ if __name__ == "__main__":
         for p, hits in rows:
             print(f"  {len(hits):4d}  {p.name}")
             for off, w, s in (hits if "--full" in sys.argv else hits[:5]):
-                print(f"        at {off}: {w!r} -> {s!r}" if s else f"        at {off}: {w!r} (not look-alikes only)")
+                print(f"        char {off}: {w!r} -> {s!r}" if s else f"        char {off}: {w!r} (not look-alikes only)")
         sys.exit(0)
     calibrate = "--calibrate" in sys.argv
     rows = scan_corpus(root, flag_permille=0.0 if calibrate else GARBLE_FLAG_PERMILLE)

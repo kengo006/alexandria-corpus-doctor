@@ -14,7 +14,9 @@ Gates:
   2. accent misreads  — systematic OCR substitution (Collège -> Collége).
                         >50% misread = French/Greek-transliteration terms
                         are unfindable by exact grep.
-  3. hidden OCR layer — GlyphLessFont in the PDF = an invisible OCR layer.
+  3. hidden OCR layer — text drawn in GlyphLessFont = an invisible OCR layer
+     (a GlyphLessFont that draws nothing, as some layout software leaves on
+     every page, is listed apart and not counted).
                         Only DUAL layers are dangerous (the two layers
                         interleave and shred phrases); single = plain scan, fine.
   4. page anchors     — neither \\f form feeds (pdftotext-style) nor
@@ -168,6 +170,20 @@ def scan_pdf(pdf_root):
                 if not any("GlyphLess" in f for f in fonts):
                     d.close()
                     continue
+                # Present is not the same as used: count what the font actually draws on
+                # the same pages. A GlyphLessFont that draws nothing is not an OCR layer.
+                drawn = 0
+                for pno in idx:
+                    if 0 <= pno < n:
+                        for blk in d[pno].get_text("dict")["blocks"]:
+                            for line in blk.get("lines", []):
+                                for sp in line["spans"]:
+                                    if "GlyphLess" in sp["font"]:
+                                        drawn += len(sp["text"].strip())
+                if drawn == 0:
+                    d.close()
+                    out.append({"f": os.path.relpath(p, pdf_root), "unused": True})
+                    continue
                 # Classify: sample three pages, count chars NOT in the OCR font.
                 tot = ocr = 0
                 for pno in sorted({n // 4, n // 2, (3 * n) // 4}):
@@ -266,6 +282,10 @@ def main():
         # already extracted properly. Without this, the gate keeps flagging
         # handled files forever - and a gate that cries wolf gets ignored.
         bytxt = {r["f"][:-4]: r for r in rows}
+        unused = [x for x in pdfs if x.get("unused")]
+        if unused:
+            print(f"   {len(unused)} PDF(s) carry a GlyphLessFont that draws no text: not an OCR layer, not counted")
+        pdfs = [x for x in pdfs if not x.get("unused")]
         dual = []
         for x in pdfs:
             if x.get("err"):

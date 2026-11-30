@@ -24,9 +24,13 @@ read; --apply writes only the splits listed in an --approve file, and only when
 the proposal is exactly the split listed. Read a proposal against the page
 image or the context, then add it: token<TAB>split<TAB>evidence.
 
-Two families are never proposed: a token inside a URL, an e-mail address or a
-domain name (`aka.ms/toolsforthought` is not prose), and a two-piece split whose
-first piece is a common prefix (`counter offensive`, `anti colonialist`, `self
+Two families are never proposed. One is a token that is part of an address:
+anything after `http://`, `https://`, `www.` or `@` with no space in between
+(within 200 characters), a token directly followed by `@` (the name part of an
+e-mail address), and a token directly followed by a dot and letters (a domain
+name; this also leaves a glued sentence end such as `endofthestory.The` alone).
+`aka.ms/toolsforthought` is not prose. The other is a two-piece split whose first
+piece is a common prefix (`counter offensive`, `anti colonialist`, `self
 sufficient`): those are real compounds far more often than glued words.
 
 Discipline: after applying, verify (1) long-token count fell, (2) word count
@@ -41,13 +45,15 @@ dictionary only for the fused spans that source comparison cannot decide.
 
 Usage:
   python unglue_words.py --corpus <txt-root> [--approve <file>]... [--apply]
-                         [--preview <dir>] [--exclude <prefix,prefix,...>]
+                         [--preview <dir>] [--exclude <prefix>]...
                          [--backup <dir>] [--full]
   python unglue_words.py --self-test
   Without --approve nothing is ever split: the run lists proposals to read.
   --preview and --apply use the approved splits only.
   --exclude skips subtrees by relative-path prefix (e.g. web-clipping folders
-  whose UI artifacts look like glued words but are not prose).
+  whose UI artifacts look like glued words but are not prose). Repeat it for
+  several; a comma is part of the value.
+  An approval covers its token wherever it occurs, so list each token once.
   --full prints every proposal instead of the first four per file.
 
 Files are written back byte for byte except at the applied splits: line
@@ -79,8 +85,8 @@ SPLIT_PREFIX_DENY = {
     "sub", "inter", "intra", "multi", "self", "semi", "pseudo", "quasi",
     "super", "ultra", "micro", "macro", "meta", "proto", "neo", "re", "co",
 }
-_URL_LEFT = re.compile(r"(?:https?://|www\.|@)[A-Za-z0-9.\-/]*$")
-_URL_RIGHT = re.compile(r"\.(?:com|org|net|edu|gov|io|uk|de|fr|jp|cn|co)\b")
+_URL_LEFT = re.compile(r"(?:https?://|www\.|@)\S*$")      # inside an address: no space since the scheme
+_URL_RIGHT = re.compile(r"@|\.[A-Za-z]{2,}")                  # an e-mail name, or a domain label
 
 
 def walk_txt(root):
@@ -113,8 +119,11 @@ def load_approved(paths):
     """token<TAB>split<TAB>evidence per line; the evidence is required."""
     ok = {}
     for path in paths or []:
-        for n, line in enumerate(open(path, encoding="utf-8"), 1):
-            line = line.rstrip("\r\n")
+        try:
+            lines = open(path, encoding="utf-8-sig").read().splitlines()   # -sig: a BOM is not part of line 1
+        except UnicodeDecodeError:
+            sys.exit(f"{path}: not valid UTF-8")
+        for n, line in enumerate(lines, 1):
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             parts = line.split("\t")
@@ -129,8 +138,8 @@ def main(argv=None):
     ap.add_argument("--corpus", default=os.environ.get("CORPUS_ROOT"))
     ap.add_argument("--apply", action="store_true", help="write changes (default: dry-run)")
     ap.add_argument("--preview", default=None, help="write repaired copies here instead")
-    ap.add_argument("--exclude", default=None,
-                    help="comma-separated relative-path prefixes to skip")
+    ap.add_argument("--exclude", action="append", default=None,
+                    help="relative-path prefix to skip (repeatable; a comma is part of the value)")
     ap.add_argument("--backup", default=os.path.join("_backup", "unglue_words"))
     ap.add_argument("--approve", action="append", default=None,
                     help="file of splits you have read and checked: token<TAB>split<TAB>evidence")
@@ -141,7 +150,7 @@ def main(argv=None):
         sys.exit(self_test())
     if not args.corpus or not os.path.isdir(args.corpus):
         ap.error("--corpus <dir> is required (or set CORPUS_ROOT)")
-    excludes = [x.strip() for x in (args.exclude or "").split(",") if x.strip()]
+    excludes = [x.strip() for x in (args.exclude or []) if x.strip()]
     approved = load_approved(args.approve)
 
     print("building clean dictionary (healthy files only)...", flush=True)
@@ -280,7 +289,7 @@ def main(argv=None):
             tok = m.group(0)
             if len(tok) < MIN_LEN or already_word(tok):
                 return tok
-            if _URL_LEFT.search(s[max(0, m.start() - 48):m.start()]) or _URL_RIGHT.match(s, m.end()):
+            if _URL_LEFT.search(s[max(0, m.start() - 200):m.start()]) or _URL_RIGHT.match(s, m.end()):
                 n_url += 1
                 return tok
             seg = segment(tok)
@@ -362,33 +371,51 @@ def run_cases(script):
         os.makedirs(corpus)
         for k in range(25):
             write_exact(os.path.join(corpus, f"clean_{k:02d}.txt"), _clean(k))
-        lines = ["approved: everyclaimaboutthecollection",
-                 "unapproved: whoevertrustedthesearch",
-                 "approved with another split: nothingwasleftoutoftherecord",
-                 "url: see https://example.org/toolsthoughtcollection now",
-                 "prefix: a counteroffensive began"]
+        # name, line, expected line after --apply. Every token below is approved with the
+        # split the tool proposes, except where the case is about the approval itself, so
+        # only the guard (or the exact-match rule) can keep a line unchanged.
+        cases = [
+            ("an approved split is applied",
+             "approved: everyclaimaboutthecollection", "approved: every claim about the collection"),
+            ("an unapproved proposal is not applied",
+             "unapproved: theycouldreadwhattheyfound", "unapproved: theycouldreadwhattheyfound"),
+            ("an approval for a different split is not applied",
+             "other split: whoevertrustedthesearch", "other split: whoevertrustedthesearch"),
+            ("a URL path is not split (with an underscore)",
+             "url: see https://example.org/a_b/toolsthoughtcollection now",
+             "url: see https://example.org/a_b/toolsthoughtcollection now"),
+            ("a long URL is not split",
+             "long: https://example.org/" + "x" * 60 + "/toolsthoughtcollection end",
+             "long: https://example.org/" + "x" * 60 + "/toolsthoughtcollection end"),
+            ("an e-mail name is not split",
+             "mail: write to toolsthoughtcollection@example.org today",
+             "mail: write to toolsthoughtcollection@example.org today"),
+            ("a domain name is not split",
+             "host: visit toolsthoughtcollection.example.net soon",
+             "host: visit toolsthoughtcollection.example.net soon"),
+            ("a prefix compound is not split",
+             "prefix: a counteroffensive began", "prefix: a counteroffensive began"),
+        ]
         target = os.path.join(corpus, "target.txt")
-        write_exact(target, "\r\n".join(lines) + "\r\n" + _GLUE + "\r\n" + _BODY + "\r\n")
+        write_exact(target, "\r\n".join(c[1] for c in cases) + "\r\n" + _GLUE + "\r\n" + _BODY + "\r\n")
         appr = os.path.join(tmp, "approved.tsv")
-        write_exact(appr, "everyclaimaboutthecollection\tevery claim about the collection\tsynthetic source\n"
-                          "nothingwasleftoutoftherecord\tnothing was left out of therecord\twrong on purpose\n")
+        write_exact(appr, "\ufeff# saved with a BOM\n"
+                          "everyclaimaboutthecollection\tevery claim about the collection\tsynthetic source\n"
+                          "whoevertrustedthesearch\twhoever trusted these arch\twrong on purpose\n"
+                          "toolsthoughtcollection\ttools thought collection\tsynthetic source\n"
+                          "counteroffensive\tcounter offensive\tsynthetic source\n")
         r = subprocess.run(py + ["--corpus", corpus, "--apply", "--approve", appr, "--backup", os.path.join(tmp, "b")],
                            capture_output=True, env=env)
         got = open(target, "rb").read().decode("utf-8", "replace").split("\r\n")
-        want = ["approved: every claim about the collection",
-                "unapproved: whoevertrustedthesearch",
-                "approved with another split: nothingwasleftoutoftherecord",
-                "url: see https://example.org/toolsthoughtcollection now",
-                "prefix: a counteroffensive began"]
-        names = ["an approved split is applied", "an unapproved proposal is not applied",
-                 "an approval for a different split is not applied", "a URL is not split",
-                 "a prefix compound is not split"]
-        for name, w, g in zip(names, want, got + [""] * 5):
-            res.append((name, g == w, f"got {g!r}"))
+        for (name, _, want), g in zip(cases, got + [""] * len(cases)):
+            res.append((name, g == want, f"got {g!r}"))
         raw = open(target, "rb").read()
         res.append(("CRLF stays CRLF", raw.count(b"\n") == raw.count(b"\r\n") and raw.count(b"\n") > 0, ""))
         out = r.stdout.decode("utf-8", "replace")
         res.append(("proposals are printed to read", "to read:" in out, out[-200:]))
+        m = re.search(r"not proposed: (\d+) inside URLs or addresses, (\d+) prefix compounds", out)
+        res.append(("the report counts both guards", bool(m) and int(m.group(1)) >= 4 and int(m.group(2)) >= 1,
+                    m.group(0) if m else out[-200:]))
 
         bad = os.path.join(corpus, "not_utf8.txt")
         bad_bytes = (_GLUE + " \xff " + _BODY).encode("latin-1", "replace")

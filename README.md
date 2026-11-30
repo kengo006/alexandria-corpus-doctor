@@ -48,11 +48,12 @@ faithfully reproduces it. Re-OCR from images swaps one disease for another
 
 What worked is corpus-statistical repair: **use the library's own word
 frequencies to fix the library's own files.** The core criterion is
-*morphological possibility*, not frequency ratio — `t hose` merges not because
-"those" is common, but because "t" is not a word, so "t hose" cannot be a legal
-two-word sequence. That is what lets it repair `la rge` and `p eople`, the
-cases where the prefix is itself a common word and every ratio-based rule
-fails. No models, no training, no API calls; plain Python. PyMuPDF is optional,
+*morphological possibility*, not frequency ratio — `p eople` merges not because
+"people" is common, but because neither "p" nor "eople" is a word, so "p eople"
+cannot be a legal two-word sequence. That is what lets it repair `la rge`, where
+the prefix is itself a common word and every ratio-based rule fails. (A single
+letter followed by a word, `t hose`, is left for a human: from the letters alone
+it cannot be told from `a re-valuation`.) No models, no training, no API calls; plain Python. PyMuPDF is optional,
 used by `pdf_risk_probe.py`, `fix_pipeline.py`, `extract_disagree.py`,
 `scan_layer_vs_ocr.py` and the `--pdf` gate of `corpus_health.py` (`pip install
 pymupdf`, or prefix the command with `uv run --with pymupdf`);
@@ -85,10 +86,13 @@ only. The commands below say `python`; on systems that only have `python3`
 
 All repair tools are dry-run by default, back up before writing, and follow one
 discipline: **when unsure, do nothing.** A false repair is worse than a missed
-one, and a false page anchor is worse than no anchor. They write a file back
-unchanged except where they repaired it: line endings stay as they were, and a
-file that is not valid UTF-8 is skipped rather than rewritten with replacement
-characters. Most tools carry `--self-test`, a set of cases drawn from the
+one, and a false page anchor is worse than no anchor. The three word-repair
+tools (`repair_wordsplits.py`, `dehyphenate.py`, `unglue_words.py`) write a
+file back unchanged except where they repaired it: line endings stay as they
+were, and a file that is not valid UTF-8 is skipped rather than rewritten with
+replacement characters. Two other tools rewrite a file differently:
+`add_page_markers.py --apply` writes it back with LF line endings, and
+`fix_pipeline.py` replaces it with a fresh extraction. Most tools carry `--self-test`, a set of cases drawn from the
 mistakes each guard exists for.
 
 **The criterion that governs all of them: findability, not correctness.** The
@@ -109,7 +113,7 @@ python corpus_health.py --corpus examples/corpus --no-pdf
 #    -> gate 5 RED on wordsplit-damaged.txt (10.3 permille)
 #    -> gate 6 RED on glued-damaged.txt    (6.4 permille)
 
-# 2) watch the repairs (dry-run prints every proposed merge, and every split to read)
+# 2) watch the repairs (dry-run prints the commonest merges per file, and the splits to read)
 python repair_wordsplits.py --corpus examples/corpus
 python unglue_words.py     --corpus examples/corpus
 
@@ -125,7 +129,8 @@ The demo corpus is synthetic (an original passage with damage injected by
 will *warn you* on it: a three-file dictionary is a toy. Diagnosis is valid
 anywhere; the repair criterion earns its statistical footing on a real corpus.
 `unglue_words.py` splits nothing without `--approve`: a wrong segmentation is
-made of real words, so it proposes and you decide (LESSONS #15).
+made of real words, so it proposes and you decide (LESSONS #15). An approval
+covers its token wherever it occurs, so the list has one line per token.
 
 Step 3 rewrites the two damaged demo files in place and leaves a `_backup/`
 folder where you ran it. To run the Quickstart again, restore the damaged files
@@ -168,7 +173,9 @@ tokens and prints how many it excluded (LESSONS #21).
 - Dictionaries are **learned from your corpus at runtime** — nothing
   pre-trained ships in this repo, and files never leave your machine.
 - The repair tools change files. They back up first, dry-run by default, and
-  print every change — but on your corpus, **read a repaired page before you
+  print what they change (`--preview` in `repair_wordsplits.py` and
+  `unglue_words.py` writes the repaired copies for you to read in full) — but
+  on your corpus, **read a repaired page before you
   trust a green metric.** That rule is the single most expensive lesson in
   [LESSONS.md](LESSONS.md).
 
