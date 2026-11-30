@@ -18,14 +18,25 @@ Six verdicts:
 Exit code 0 = healthy (verdict 6); 1 = at-risk (verdicts 1-5); 2 = usage, or
 PyMuPDF not installed (a missing dependency must never read as a verdict).
 
+Verdict 3 has three signals: the producer string names an OCR product; text
+drawn in GlyphLessFont (the invisible font of a hidden OCR layer); or font
+names in Acrobat ClearScan's pattern, `Fd<digits>-Identity-H`, which catch the
+ClearScan files whose producer string says something else (an "Image
+Conversion Plug-in", for one). A GlyphLessFont that is merely present does not
+count: born-digital files from some layout software carry it on every page and
+draw nothing with it, and counting its presence called them legacy OCR.
+
 Usage:
   uv run --with pymupdf python pdf_risk_probe.py "<path-to-pdf>"
+  uv run --with pymupdf python pdf_risk_probe.py --self-test
 
 Ported from the production tooling of the alexandria librarian role
 (https://github.com/kengo006/alexandria). Battle log: LESSONS.md.
 """
+import os
 import re
 import sys
+import tempfile
 from collections import Counter
 # Redirected to a file or a pipe, Python on Windows writes in the code page (cp1252, cp950), which cannot print
 # the marks below or an accented file name, and the run dies with UnicodeEncodeError. Write UTF-8 instead.
@@ -58,6 +69,10 @@ FR = set("le la les des une dans qui pour pas sur est plus par ce cette au aux d
 DE = set("der die das und ist nicht von mit dem den des ein eine im für auf als".split())
 
 OCR_FLAGS = ("clearscan", "paper capture", "abbyy", "finereader", "tesseract", "ocrmypdf")
+# ClearScan's synthesized fonts: `Fd<serial>-Identity-H`, no subset prefix, no real name.
+# Born-digital fonts look like `AVPHNJ+TimesNewRomanPSMT`. This is Acrobat's convention,
+# not a fingerprint of OCR in general: it adds a subset to OCR_FLAGS, it does not replace it.
+CLEARSCAN_FONT = re.compile(r"^Fd\d+-Identity-H$")
 
 
 def probe(path):
@@ -69,8 +84,18 @@ def probe(path):
 
     text = "".join(doc[i].get_text("text") for i in idx)
     imgpages = sum(1 for i in idx if doc[i].get_images())
-    glyphless = any("GlyphLessFont" in str(f[3]) for i in idx[:5]
-                    for f in doc.get_page_fonts(doc[i].number))
+    # Count the characters drawn in GlyphLessFont, not whether the font is there.
+    glyph_chars = sum(len(sp["text"].strip())
+                      for i in idx[:5]
+                      for blk in doc[i].get_text("dict")["blocks"]
+                      for ln in blk.get("lines", [])
+                      for sp in ln["spans"] if "GlyphLessFont" in sp.get("font", ""))
+    glyphless = glyph_chars > 0
+    all_fonts = set()
+    for i in idx[:8]:
+        all_fonts |= {str(f[3]) for f in doc.get_page_fonts(doc[i].number)}
+    n_synth = sum(1 for f in all_fonts if CLEARSCAN_FONT.match(f))
+    synth_fonts = len(all_fonts) >= 4 and n_synth / len(all_fonts) >= 0.8
     doc.close()
 
     per_page = len(text) / max(len(idx), 1)
@@ -107,8 +132,11 @@ def probe(path):
                              "do NOT extract directly — word boundaries are unrecoverable from "
                              "this text layer; go image-side OCR"))
         # 3: legacy OCR
-        if any(f in prod.lower() for f in OCR_FLAGS) or glyphless:
-            findings.append(("3: legacy OCR product (ClearScan / Paper Capture / ABBYY / hidden layer)",
+        if any(f in prod.lower() for f in OCR_FLAGS) or glyphless or synth_fonts:
+            why = ("producer string" if any(f in prod.lower() for f in OCR_FLAGS)
+                   else f"{glyph_chars} characters drawn in GlyphLessFont" if glyphless
+                   else f"ClearScan font names ({n_synth} of {len(all_fonts)})")
+            findings.append((f"3: legacy OCR product (ClearScan / Paper Capture / ABBYY / hidden layer); signal: {why}",
                              "extract, then ALWAYS run the fragmentation gate (corpus_health.py "
                              "gate 5); above threshold -> re-OCR. GlyphLessFont = hidden OCR "
                              "layer; only DUAL layers are dangerous (see corpus_health gate 3)"))
@@ -131,6 +159,7 @@ def probe(path):
     print(f"pages   : {n} | sampled {len(idx)} | {per_page:,.0f} chars/page")
     print(f"producer: {prod[:90] or '(none)'}")
     print(f"language: {lang} | single-letter rate {single:.2f}% | control chars {ctrl_ratio:.2f}%")
+    print(f"fonts   : {len(all_fonts)} | ClearScan-style names {n_synth} | characters in GlyphLessFont {glyph_chars}")
     if not findings:
         print("\nverdict : 6: healthy born-digital -> extract normally")
         print(f"post-extraction gate: single-letter thresholds ({thr})")
@@ -142,8 +171,56 @@ def probe(path):
     return 1
 
 
+def _fixture(path, kind):
+    """A four-page PDF in one of four shapes, built with PyMuPDF's base-14 fonts and then renamed."""
+    fitz = _fitz()
+    body = "The argument of this chapter is that a text layer can be checked before it is trusted. " * 6
+    doc = fitz.open()
+    for _ in range(4):
+        pg = doc.new_page()
+        pg.insert_text((50, 80), " " if kind == "glyphless-unused" else body[:90], fontname="helv", fontsize=10)
+        pg.insert_text((50, 100), body[90:180], fontname="tiro", fontsize=10)
+        pg.insert_text((50, 120), body[180:270], fontname="cour", fontsize=10)
+        pg.insert_text((50, 140), body[270:360], fontname="tiro", fontsize=11)
+        pg.insert_text((50, 160), body[360:450], fontname="hebo", fontsize=10)
+    names = {}
+    for pg in doc:
+        for f in pg.get_fonts():
+            if kind in ("glyphless-unused", "glyphless-drawn") and f[3] == "Helvetica":
+                names[f[0]] = "GlyphLessFont"
+            elif kind == "clearscan":
+                names[f[0]] = f"Fd{100 + f[0]}-Identity-H"
+    for xref, new in names.items():
+        doc.xref_set_key(xref, "BaseFont", "/" + new)
+    doc.save(path)
+    doc.close()
+
+
+def self_test():
+    cases = [("healthy", 0), ("glyphless-unused", 0), ("glyphless-drawn", 1), ("clearscan", 1)]
+    res = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for kind, want in cases:
+            p = os.path.join(tmp, kind + ".pdf")
+            _fixture(p, kind)
+            with open(os.devnull, "w", encoding="utf-8") as null:
+                old, sys.stdout = sys.stdout, null
+                try:
+                    got = probe(p)
+                finally:
+                    sys.stdout = old
+            res.append((f"{kind}: exit {want}", got == want, f"got {got}"))
+    for name, ok, detail in res:
+        print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f"  ({detail})"))
+    bad = sum(1 for _, ok, _ in res if not ok)
+    print(f"{len(res) - bad} of {len(res)} as expected. Range: these cases only.")
+    return 1 if bad else 0
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         sys.exit(0 if len(sys.argv) >= 2 else 2)
+    if sys.argv[1] == "--self-test":
+        sys.exit(self_test())
     sys.exit(probe(sys.argv[1]))

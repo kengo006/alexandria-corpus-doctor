@@ -199,7 +199,8 @@ precisely the method whose wrong answers come out as real words (lesson 15).
 *Fix:* before segmenting, compare the fused span against a dash-preserving
 extraction of the same page; where the source has a dash and the fused form
 occurs exactly once, the repair is determined rather than guessed. ⚠ Only the
-determined ones. The rest stay with the dictionary path and its deny list.
+determined ones. The rest stay with the dictionary path, as proposals that a
+reader approves one by one (v0.6).
 
 **21. A judged false alarm that nobody recorded stays red.**
 Gate 6 counts tokens of 18 letters or more. One book leaned on two long

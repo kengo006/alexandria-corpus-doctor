@@ -1,0 +1,18 @@
+# Splits for the demo corpus, read and checked: each split is a run of consecutive words in the
+# synthetic source (examples/make_synthetic.py, build_clean). On your own corpus, check each one
+# against the page image or its context before you list it. Format: token<TAB>split<TAB>evidence.
+Everyclaimaboutthe	Every claim about the	consecutive words in the synthetic source
+whoevertrustedthesearch	whoever trusted the search	consecutive words in the synthetic source
+collectioncanmeasure	collection can measure	consecutive words in the synthetic source
+thecollectionwassplit	the collection was split	consecutive words in the synthetic source
+layeranswersdishonestly	layer answers dishonestly	consecutive words in the synthetic source
+Everyclaimaboutthe	Every claim about the	consecutive words in the synthetic source
+collectioncanmeasure	collection can measure	consecutive words in the synthetic source
+whoevertrustedthesearch	whoever trusted the search	consecutive words in the synthetic source
+havebeencheckedagainst	have been checked against	consecutive words in the synthetic source
+Considerwhatthepeople	Consider what the people	consecutive words in the synthetic source
+havebeencheckedagainst	have been checked against	consecutive words in the synthetic source
+Everyclaimaboutthe	Every claim about the	consecutive words in the synthetic source
+thepoliticalconsequencesare	the political consequences are	consecutive words in the synthetic source
+forpoliticaltheoryand	for political theory and	consecutive words in the synthetic source
+thecollectionwassplit	the collection was split	consecutive words in the synthetic source

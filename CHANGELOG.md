@@ -4,6 +4,56 @@ Versioning note: this project starts at v0.1, matching the convention of its
 sibling repos — early versions that work but have not yet survived outside
 their home corpus.
 
+## v0.6 — 2026-11-30 · The guards upstream learned, and writing back only what changed
+
+The repair tools were ported from the upstream instance in July and had not followed it since. Upstream kept
+meeting joins and splits that make a different real word, and each time added a guard to the tool rather than a
+fix to the corpus. This release brings those guards over, with a `--self-test` in each tool built from the cases
+that forced them. Each new case was also run against v0.5.2, which fails it as described below.
+
+- **`repair_wordsplits.py`: nine guards** against joins that make a different real word: a spaced apostrophe
+  (`one ' s own` → `sown`), a digit on the left (`1920s and` → `1920sand`), a hyphen inside a line
+  (`pre-emptively`), a hyphenated right fragment (`the re-contact` → `there-contact`), a foreign-language passage
+  (`la raison et les sens` → `lessens`), initials (`H Ennis`), two single letters joined pairwise (`a n d`), a
+  letter-spaced run touching a fragment (`hu m a r i rights` → `hu mari`), and named pairs that no rule can tell
+  from good joins (`in fractions` → `infractions`; add your own with `--deny`, one pair and its reason per line).
+  The report counts what each guard stopped. `--self-test` runs 19 cases; v0.5.2 passes 4, the four repairs.
+- **A single letter followed by a word is no longer joined**, even when the letter is not a word: `t hose`,
+  `t hat` and `w hen` stay as they are (v0.5.2 joined them). Upstream narrowed this rule after
+  `a re-valuation` became `are-valuation`. These sites are not counted under the nine guards; they are listed
+  under `[left alone]`, for a human to repair.
+- **`repair_wordsplits.py` writes what it reports.** It wrote a file only when a pairwise join happened, so a file
+  whose only change was a collapsed display word (`C H A P T E R`) was listed by the dry run and left alone by
+  `--apply`. The hyphen branch is gone: it looked hyphenated forms up in a dictionary that holds none, so it never
+  fired.
+- **`dehyphenate.py`** finds breaks with spaces around the newline (`polit-\n ical`), which the old pattern
+  missed; upstream, the old pattern saw about one break in five. A file's own in-line spelling now comes first: a
+  book that prints `co-operation` keeps the hyphen where a line breaks inside the word, whatever the corpus
+  majority. `--file` (repeatable) and `--deny` are new. `--self-test` runs 11 cases; v0.5.2 passes 5, the
+  behaviours that did not change.
+- **`unglue_words.py` proposes and no longer cuts on its own.** A wrong segmentation is made of real words
+  (LESSONS #15), and length cannot decide it: raising the floor only moves the number the next long word breaks
+  through. `--apply` now writes only the splits listed in an `--approve` file (token, split, evidence), and only
+  when the proposal is exactly the listed split. Tokens inside URLs, e-mail addresses and domain names are not
+  proposed, nor are two-piece splits that start with a common prefix (`counter offensive`). The demo's 15 splits
+  are listed in `examples/approved_splits.tsv`, each checked against the synthetic source, and the Quickstart ends
+  byte for byte as before.
+- **The three repair tools write back only what they changed.** `repair_wordsplits.py` and `unglue_words.py`
+  turned CRLF line endings into LF across the whole file, and all three wrote U+FFFD over bytes that were not valid
+  UTF-8. Line endings are now kept, and a file that is not valid UTF-8 is skipped. In `repair_wordsplits.py`,
+  `--file` is repeatable and a comma is part of the value: file names contain commas, and splitting on them
+  selected other files.
+- **`pdf_risk_probe.py`, verdict 3.** A GlyphLessFont that is present but draws nothing no longer counts as a
+  hidden OCR layer; born-digital files from some layout software carry it on every page. Font names in
+  ClearScan's pattern (`Fd<digits>-Identity-H`) now count, for ClearScan files whose producer string does not say
+  so. `--self-test` builds four PDFs; v0.5.2 gets two of them wrong. On 40 PDFs sampled from the upstream instance,
+  one verdict changed: a file whose 12 fonts all carry ClearScan names.
+- **`ligature_and_encoding.py --mixed-script`** lists words that mix Latin with Greek or Cyrillic letters, and
+  suggests a Latin reading when every foreign letter is a look-alike (`Τhe` with a Greek Tau). It changes nothing.
+  On the upstream instance, 446 of 452 hits are not look-alikes at all, and the six that received a suggestion are
+  OCR noise (`onАhe` is "on the"), so each one is checked against the page.
+- README: the tool table, the Quickstart's step 3, how the tools write.
+
 ## v0.5.2 — 2026-11-05
 
 On Windows, when a tool's output goes to a file or a pipe, Python writes in the system code page (cp1252,

@@ -70,14 +70,14 @@ only. The commands below say `python`; on systems that only have `python3`
 
 | tool | job |
 |---|---|
-| `pdf_risk_probe.py` | 30-second **intake probe**: classify a PDF into six risk types *before* extraction (broken ToUnicode, per-char layout, legacy OCR, reflow, pure image, healthy) |
+| `pdf_risk_probe.py` | 30-second **intake probe**: classify a PDF into six risk types *before* extraction (broken ToUnicode, per-char layout, legacy OCR, reflow, pure image, healthy); legacy OCR is read from the producer string, text drawn in a hidden-layer font, or ClearScan's font names |
 | `corpus_health.py` | **six-gate health check** over the whole corpus: phrase density, accent misreads, hidden OCR layers, page anchors, splitpair rate, glue rate — each gate fires only on true damage |
-| `dehyphenate.py` | join end-of-line hyphenations, only when the joined form is corpus-attested (no fabricated words) |
-| `repair_wordsplits.py` | repair words split apart (`polit ical`, `p eople`) via the morphological-possibility criterion |
-| `unglue_words.py` | split glued spans (`proponentsoftheextendedmind`) via DP segmentation over a clean-file dictionary |
+| `dehyphenate.py` | join end-of-line hyphenations, only when the joined form is corpus-attested (no fabricated words); a file's own in-line spelling (`co-operation`) outranks the corpus majority |
+| `repair_wordsplits.py` | repair words split apart (`polit ical`, `p eople`) via the morphological-possibility criterion; nine guards stop joins that would make a different real word (`one ' s own` → `sown`, `in fractions` → `infractions`), and the report counts what each stopped |
+| `unglue_words.py` | propose splits for glued spans (`proponentsoftheextendedmind`) via DP segmentation over a clean-file dictionary; applies only the splits you have read and listed (`--approve`) |
 | `fix_pipeline.py` | escalation ladder: cheap re-extraction + repair first, *measured*; only files that still fail get queued for re-OCR |
 | `tokenwalk.py` | the **single implementation** of adjacent-token joining — and a runnable counter-example (`join_pairs_resub_BROKEN`) showing what `re.sub` does instead |
-| `ligature_and_encoding.py` | ligature expansion, line-end dehyphenation, and font-encoding garble detection — **adapted from four upstream parsers** (docling, Kreuzberg, marker, RAGFlow) with attribution and re-measured thresholds — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) |
+| `ligature_and_encoding.py` | ligature expansion, line-end dehyphenation, and font-encoding garble detection — **adapted from four upstream parsers** (docling, Kreuzberg, marker, RAGFlow) with attribution and re-measured thresholds — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md); `--mixed-script` lists words that mix Latin with Greek or Cyrillic look-alikes (`Τhe` with a Greek Tau), for checking against the page |
 | `add_page_markers.py` | recover printed page anchors from running heads swept into OCR text (LIS outlier removal, four gates, no fuzzy alignment) |
 | `extract_disagree.py` | **two extraction paths, word by word**: your text layer against the PDF read directly; where they disagree is where the defects are, including damage that leaves real words (`modem` for `modern`) |
 | `align_two_witnesses.py` | **two independent witnesses** of the same text (two editions, two scans): lists every divergence for a human to settle on the page image; writes nothing |
@@ -85,7 +85,11 @@ only. The commands below say `python`; on systems that only have `python3`
 
 All repair tools are dry-run by default, back up before writing, and follow one
 discipline: **when unsure, do nothing.** A false repair is worse than a missed
-one, and a false page anchor is worse than no anchor.
+one, and a false page anchor is worse than no anchor. They write a file back
+unchanged except where they repaired it: line endings stay as they were, and a
+file that is not valid UTF-8 is skipped rather than rewritten with replacement
+characters. Most tools carry `--self-test`, a set of cases drawn from the
+mistakes each guard exists for.
 
 **The criterion that governs all of them: findability, not correctness.** The
 text layer *locates*; the PDF is the authority. So a defect matters when it
@@ -105,13 +109,14 @@ python corpus_health.py --corpus examples/corpus --no-pdf
 #    -> gate 5 RED on wordsplit-damaged.txt (10.3 permille)
 #    -> gate 6 RED on glued-damaged.txt    (6.4 permille)
 
-# 2) watch the repairs (dry-run prints every proposed merge/split)
+# 2) watch the repairs (dry-run prints every proposed merge, and every split to read)
 python repair_wordsplits.py --corpus examples/corpus
 python unglue_words.py     --corpus examples/corpus
 
-# 3) apply and re-check
+# 3) apply and re-check (the demo's splits are already read and listed in
+#    examples/approved_splits.tsv; on your corpus, you list them after reading)
 python repair_wordsplits.py --corpus examples/corpus --apply
-python unglue_words.py     --corpus examples/corpus --apply
+python unglue_words.py     --corpus examples/corpus --approve examples/approved_splits.tsv --apply
 python corpus_health.py    --corpus examples/corpus --no-pdf
 ```
 
@@ -119,6 +124,8 @@ The demo corpus is synthetic (an original passage with damage injected by
 `examples/make_synthetic.py`, deterministic seed). Note that the repair tools
 will *warn you* on it: a three-file dictionary is a toy. Diagnosis is valid
 anywhere; the repair criterion earns its statistical footing on a real corpus.
+`unglue_words.py` splits nothing without `--approve`: a wrong segmentation is
+made of real words, so it proposes and you decide (LESSONS #15).
 
 Step 3 rewrites the two damaged demo files in place and leaves a `_backup/`
 folder where you ran it. To run the Quickstart again, restore the damaged files

@@ -15,7 +15,21 @@ best sum of log-probabilities wins; every piece must be >= 3 letters (no a/i/s
 confetti). If no fully legal segmentation exists, DO NOTHING — that is what
 keeps legitimate long words like `psychopharmaceuticals` safe.
 
-Discipline: after splitting, verify (1) long-token count fell, (2) word count
+PROPOSE, THEN APPLY WHAT YOU READ. A wrong segmentation is made of real words
+(`unwarrantedness` -> `unwarranted ness`, a legitimate long word cut up), so no
+later check will ever flag it (LESSONS #15). Length cannot be the switch either:
+raising the floor only moves the number the next long word breaks through. So
+this tool proposes and does not cut. Every proposal is printed for a human to
+read; --apply writes only the splits listed in an --approve file, and only when
+the proposal is exactly the split listed. Read a proposal against the page
+image or the context, then add it: token<TAB>split<TAB>evidence.
+
+Two families are never proposed: a token inside a URL, an e-mail address or a
+domain name (`aka.ms/toolsforthought` is not prose), and a two-piece split whose
+first piece is a common prefix (`counter offensive`, `anti colonialist`, `self
+sufficient`): those are real compounds far more often than glued words.
+
+Discipline: after applying, verify (1) long-token count fell, (2) word count
 rose by a plausible amount, (3) READ a few repaired spans. When unsure, do nothing.
 
 Known subclass this method should NOT be the first answer for (LESSONS #20):
@@ -26,10 +40,19 @@ of the same page settles it exactly -- determined, not inferred. Reach for the
 dictionary only for the fused spans that source comparison cannot decide.
 
 Usage:
-  python unglue_words.py --corpus <txt-root> [--apply] [--preview <dir>]
-                         [--exclude <prefix,prefix,...>] [--backup <dir>]
+  python unglue_words.py --corpus <txt-root> [--approve <file>]... [--apply]
+                         [--preview <dir>] [--exclude <prefix,prefix,...>]
+                         [--backup <dir>] [--full]
+  python unglue_words.py --self-test
+  Without --approve nothing is ever split: the run lists proposals to read.
+  --preview and --apply use the approved splits only.
   --exclude skips subtrees by relative-path prefix (e.g. web-clipping folders
   whose UI artifacts look like glued words but are not prose).
+  --full prints every proposal instead of the first four per file.
+
+Files are written back byte for byte except at the applied splits: line
+endings stay as they were, and a file that is not valid UTF-8 is skipped
+rather than rewritten with replacement characters.
 
 CORPUS_ROOT env var is honored when --corpus is omitted.
 
@@ -41,18 +64,23 @@ import math
 import os
 import re
 import shutil
-from collections import Counter
+import subprocess
 import sys
-# Redirected to a file or a pipe, Python on Windows writes in the code page (cp1252, cp950), which cannot print
-# the marks below or an accented file name, and the run dies with UnicodeEncodeError. Write UTF-8 instead.
-for _stream in (sys.stdout, sys.stderr):
-    if hasattr(_stream, "reconfigure"):
-        _stream.reconfigure(encoding="utf-8")
+import tempfile
+from collections import Counter
 
 MIN_LEN = 15            # only tokens this long are candidates (short = too ambiguous)
 GLUE_THR = 3.0          # file-level floor: long tokens per 1k
 MIN_PIECE = 3           # every piece >= 3 letters
 WORD_MIN_DF = 0.06
+# A two-piece split starting with one of these is a compound far more often than a glue.
+SPLIT_PREFIX_DENY = {
+    "mis", "counter", "over", "under", "trans", "non", "anti", "pre", "post",
+    "sub", "inter", "intra", "multi", "self", "semi", "pseudo", "quasi",
+    "super", "ultra", "micro", "macro", "meta", "proto", "neo", "re", "co",
+}
+_URL_LEFT = re.compile(r"(?:https?://|www\.|@)[A-Za-z0-9.\-/]*$")
+_URL_RIGHT = re.compile(r"\.(?:com|org|net|edu|gov|io|uk|de|fr|jp|cn|co)\b")
 
 
 def walk_txt(root):
@@ -64,10 +92,39 @@ def walk_txt(root):
 
 
 def rd(p):
+    """Lenient read for the dictionary: a bad byte costs one token, not the file."""
     return open(p, "rb").read().decode("utf-8", "replace").replace("\r\n", "\n")
 
 
-def main():
+def rd_exact(p):
+    """Strict read for files that may be written back. None if not valid UTF-8."""
+    try:
+        return open(p, "rb").read().decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def write_exact(path, text):
+    with open(path, "wb") as fh:
+        fh.write(text.encode("utf-8"))
+
+
+def load_approved(paths):
+    """token<TAB>split<TAB>evidence per line; the evidence is required."""
+    ok = {}
+    for path in paths or []:
+        for n, line in enumerate(open(path, encoding="utf-8"), 1):
+            line = line.rstrip("\r\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 3 or not all(x.strip() for x in parts[:3]):
+                sys.exit(f"{path}:{n}: expected token<TAB>split<TAB>evidence, got {line!r}")
+            ok[parts[0].strip().lower()] = " ".join(parts[1].split()).lower()
+    return ok
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description="Split glued words via DP segmentation")
     ap.add_argument("--corpus", default=os.environ.get("CORPUS_ROOT"))
     ap.add_argument("--apply", action="store_true", help="write changes (default: dry-run)")
@@ -75,10 +132,17 @@ def main():
     ap.add_argument("--exclude", default=None,
                     help="comma-separated relative-path prefixes to skip")
     ap.add_argument("--backup", default=os.path.join("_backup", "unglue_words"))
-    args = ap.parse_args()
+    ap.add_argument("--approve", action="append", default=None,
+                    help="file of splits you have read and checked: token<TAB>split<TAB>evidence")
+    ap.add_argument("--full", action="store_true", help="print every proposal")
+    ap.add_argument("--self-test", action="store_true", help="run the built-in cases and exit")
+    args = ap.parse_args(argv)
+    if args.self_test:
+        sys.exit(self_test())
     if not args.corpus or not os.path.isdir(args.corpus):
         ap.error("--corpus <dir> is required (or set CORPUS_ROOT)")
     excludes = [x.strip() for x in (args.exclude or "").split(",") if x.strip()]
+    approved = load_approved(args.approve)
 
     print("building clean dictionary (healthy files only)...", flush=True)
     files = list(walk_txt(args.corpus))
@@ -181,8 +245,12 @@ def main():
     mode = "PREVIEW" if args.preview else ("APPLY" if args.apply else "dry-run")
     print(f"targets: {len(targets)} files ({mode})\n")
 
+    n_prop = n_applied = n_url = n_pfx = 0
     for g0, p, rel in targets:
-        s = rd(p)
+        s = rd_exact(p)
+        if s is None:
+            print(f"  {g0:6.2f} permille  [not valid UTF-8 - skip] {os.path.basename(rel)[:44]}")
+            continue
         # German exemption: compounds are legitimately long. Ratio-based call.
         t_all = [w.lower() for w in re.findall(r"[A-Za-z]+", s)]
         de = sum(1 for w in t_all if w in {"der", "die", "das", "und", "nicht", "von", "dem", "den", "ist"})
@@ -205,43 +273,145 @@ def main():
         if b64 >= 20:
             print(f"  {g0:6.2f} permille  [base64/code-dense: {b64} runs - skip] {os.path.basename(rel)[:40]}")
             continue
-        done, kept = [], []
+        done, kept, pend = [], [], []
 
         def rep(m):
+            nonlocal n_url, n_pfx
             tok = m.group(0)
             if len(tok) < MIN_LEN or already_word(tok):
+                return tok
+            if _URL_LEFT.search(s[max(0, m.start() - 48):m.start()]) or _URL_RIGHT.match(s, m.end()):
+                n_url += 1
                 return tok
             seg = segment(tok)
             if seg is None:
                 kept.append(tok)
                 return tok
-            done.append((tok, " ".join(seg)))
-            return " ".join(seg)
+            if len(seg) == 2 and seg[0].lower() in SPLIT_PREFIX_DENY:
+                n_pfx += 1
+                return tok
+            prop = " ".join(seg)
+            if approved.get(tok.lower()) == prop.lower():
+                done.append((tok, prop))
+                return prop
+            pend.append((tok, prop))
+            return tok
 
         new = re.sub(r"[A-Za-z]+", rep, s)
+        n_prop += len(pend)
+        n_applied += len(done)
         g1 = glue_rate(new)
         nt0 = len(re.findall(r"[A-Za-z]+", s))
         nt1 = len(re.findall(r"[A-Za-z]+", new))
         print(f"  {g0:6.2f} -> {(g1 if g1 is not None else -1):5.2f} permille  "
-              f"split {len(done):>4}  kept {len(kept):>4}  words {nt0:,} -> {nt1:,}  "
-              f"{os.path.basename(rel)[:40]}")
+              f"split (approved) {len(done):>4}  to read {len(pend):>4}  kept {len(kept):>4}  "
+              f"words {nt0:,} -> {nt1:,}  {os.path.basename(rel)[:40]}")
         for a, b in done[:4]:
             print(f"        {a[:44]} -> {b[:56]}")
+        shown = pend if args.full else pend[:4]
+        for a, b in shown:
+            print(f"        to read: {a[:44]} -> {b[:56]}  (not applied)")
+        if len(pend) > len(shown):
+            print(f"        ... {len(pend) - len(shown)} more proposals not printed (--full prints them)")
         if kept[:3]:
             print(f"        [left alone] {'  '.join(k[:26] for k in kept[:3])}")
         if args.preview:
             os.makedirs(args.preview, exist_ok=True)
-            open(os.path.join(args.preview, os.path.basename(rel)), "w",
-                 encoding="utf-8", newline="").write(new)
-        elif args.apply and done:
+            write_exact(os.path.join(args.preview, os.path.basename(rel)), new)
+        elif args.apply and new != s:
             b = os.path.join(args.backup, rel)
             os.makedirs(os.path.dirname(b), exist_ok=True)
             if not os.path.exists(b):
                 shutil.copy2(p, b)
-            open(p, "w", encoding="utf-8", newline="").write(new)
+            write_exact(p, new)
+    print(f"\napplied {n_applied} approved splits; {n_prop} proposals to read"
+          f"; not proposed: {n_url} inside URLs or addresses, {n_pfx} prefix compounds")
+    if n_prop and not approved:
+        print("nothing is split without --approve: read the proposals, then list the ones you checked")
+        print("in a file (token<TAB>split<TAB>evidence) and pass it with --approve.")
     if args.apply:
-        print(f"\nbackups: {args.backup}")
+        print(f"backups: {args.backup}")
+
+
+# ---------------------------------------------------------------------------
+# Self-test: a synthetic corpus; each case is a line in one damaged file.
+# ---------------------------------------------------------------------------
+_WORDS = ("every claim about the collection was measured against the source and whoever trusted "
+          "the search could read what they found because nothing was left out of the record "
+          "counter offensive colonialist sufficient thought tools").split()
+
+
+def _clean(k):
+    w = []
+    for r in range(70):
+        w.extend(_WORDS[(r + k) % len(_WORDS):] + _WORDS[:(r + k) % len(_WORDS)])
+    return " ".join(w) + "\n"
+
+
+_BODY = " ".join(_WORDS * 60)
+_GLUE = ("everyclaimaboutthecollection whoevertrustedthesearch nothingwasleftoutoftherecord "
+         "theycouldreadwhattheyfound ") * 4
+
+
+def run_cases(script):
+    py = [sys.executable, "-B", script]
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    res = []
+    with tempfile.TemporaryDirectory() as tmp:
+        corpus = os.path.join(tmp, "corpus")
+        os.makedirs(corpus)
+        for k in range(25):
+            write_exact(os.path.join(corpus, f"clean_{k:02d}.txt"), _clean(k))
+        lines = ["approved: everyclaimaboutthecollection",
+                 "unapproved: whoevertrustedthesearch",
+                 "approved with another split: nothingwasleftoutoftherecord",
+                 "url: see https://example.org/toolsthoughtcollection now",
+                 "prefix: a counteroffensive began"]
+        target = os.path.join(corpus, "target.txt")
+        write_exact(target, "\r\n".join(lines) + "\r\n" + _GLUE + "\r\n" + _BODY + "\r\n")
+        appr = os.path.join(tmp, "approved.tsv")
+        write_exact(appr, "everyclaimaboutthecollection\tevery claim about the collection\tsynthetic source\n"
+                          "nothingwasleftoutoftherecord\tnothing was left out of therecord\twrong on purpose\n")
+        r = subprocess.run(py + ["--corpus", corpus, "--apply", "--approve", appr, "--backup", os.path.join(tmp, "b")],
+                           capture_output=True, env=env)
+        got = open(target, "rb").read().decode("utf-8", "replace").split("\r\n")
+        want = ["approved: every claim about the collection",
+                "unapproved: whoevertrustedthesearch",
+                "approved with another split: nothingwasleftoutoftherecord",
+                "url: see https://example.org/toolsthoughtcollection now",
+                "prefix: a counteroffensive began"]
+        names = ["an approved split is applied", "an unapproved proposal is not applied",
+                 "an approval for a different split is not applied", "a URL is not split",
+                 "a prefix compound is not split"]
+        for name, w, g in zip(names, want, got + [""] * 5):
+            res.append((name, g == w, f"got {g!r}"))
+        raw = open(target, "rb").read()
+        res.append(("CRLF stays CRLF", raw.count(b"\n") == raw.count(b"\r\n") and raw.count(b"\n") > 0, ""))
+        out = r.stdout.decode("utf-8", "replace")
+        res.append(("proposals are printed to read", "to read:" in out, out[-200:]))
+
+        bad = os.path.join(corpus, "not_utf8.txt")
+        bad_bytes = (_GLUE + " \xff " + _BODY).encode("latin-1", "replace")
+        open(bad, "wb").write(bad_bytes)
+        subprocess.run(py + ["--corpus", corpus, "--apply", "--approve", appr, "--backup", os.path.join(tmp, "b2")],
+                       capture_output=True, env=env)
+        res.append(("a non-UTF-8 file is left alone", open(bad, "rb").read() == bad_bytes, ""))
+    return res
+
+
+def self_test(script=None):
+    res = run_cases(script or os.path.abspath(__file__))
+    for name, ok, detail in res:
+        print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f"  ({detail})"))
+    bad = sum(1 for _, ok, _ in res if not ok)
+    print(f"{len(res) - bad} of {len(res)} as expected. Range: these cases only.")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
+    # Redirected to a file or a pipe, Python on Windows writes in the code page (cp1252, cp950), which cannot print
+    # the marks below or an accented file name, and the run dies with UnicodeEncodeError. Write UTF-8 instead.
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8")
     main()

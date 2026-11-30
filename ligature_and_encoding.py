@@ -228,6 +228,91 @@ def scan_corpus(root, flag_permille=GARBLE_FLAG_PERMILLE):
     return rows
 
 
+# ---------------------------------------------------------------------------
+# 4. Look-alike letters from another script  (ours; not from upstream)
+# ---------------------------------------------------------------------------
+# A Greek capital Tau inside `The`, a Cyrillic `о` inside `von`: the page shows
+# Latin letters, the text layer holds another script, and a search for `The`
+# misses the word. The garble scan above cannot see this — every one of these is
+# a valid, assigned letter. The reader sees the Latin letter, so the Latin
+# letter is what the printed text says; replacing it does not alter the source.
+# But the same scan also finds what is NOT a look-alike: a Greek word with one
+# Latin letter in it, a mathematical symbol next to a variable, OCR noise. So
+# this reports and suggests; it never rewrites. Check each against the page
+# image, then replace.
+LOOKALIKE = {
+    # Greek capitals
+    "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M",
+    "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+    # Greek small omicron (the other small letters differ visibly in most fonts)
+    "ο": "o",
+    # Cyrillic capitals and small letters
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P",
+    "С": "C", "Т": "T", "Х": "X", "Ѕ": "S", "І": "I", "Ј": "J",
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s",
+}
+_WORD = re.compile(r"[^\W\d_]+")
+
+
+def _script(ch):
+    if "A" <= ch <= "Z" or "a" <= ch <= "z":
+        return "latin"
+    cp = ord(ch)
+    if 0x0370 <= cp <= 0x03FF or 0x1F00 <= cp <= 0x1FFF:
+        return "greek"
+    if 0x0400 <= cp <= 0x052F:
+        return "cyrillic"
+    return "other"
+
+
+def find_mixed_script(text):
+    """Words holding both Latin letters and Greek or Cyrillic ones.
+    Returns [(offset, word, suggestion or None)]: a suggestion only when every
+    non-Latin letter is in LOOKALIKE, so the word would read the same in Latin."""
+    out = []
+    for m in _WORD.finditer(text):
+        w = m.group(0)
+        scripts = {_script(c) for c in w}
+        if "latin" not in scripts or not scripts & {"greek", "cyrillic"}:
+            continue
+        foreign = [c for c in w if _script(c) in ("greek", "cyrillic")]
+        sugg = "".join(LOOKALIKE.get(c, c) for c in w) if all(c in LOOKALIKE for c in foreign) else None
+        out.append((m.start(), w, sugg))
+    return out
+
+
+def scan_mixed_script(root):
+    rows = []
+    for p in sorted(Path(root).rglob("*.txt")):
+        try:
+            t = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        hits = find_mixed_script(t)
+        if hits:
+            rows.append((p, hits))
+    return rows
+
+
+def self_test():
+    cases = [
+        ("Greek capital Tau in The", "Τhe argument", [("Τhe", "The")]),
+        ("Greek capital Eta in He", "Ηe said", [("Ηe", "He")]),
+        ("Cyrillic o in von", "Weber vоn Max", [("vоn", "von")]),
+        ("Greek word with a Latin letter: no suggestion", "the word λόγoς here", [("λόγoς", None)]),
+        ("plain Latin is not reported", "The argument", []),
+        ("plain Greek is not reported", "λόγος", []),
+    ]
+    bad = 0
+    for name, text, want in cases:
+        got = [(w, s) for _, w, s in find_mixed_script(text)]
+        ok = got == want
+        bad += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f"  (got {got})"))
+    print(f"{len(cases) - bad} of {len(cases)} as expected. Range: these cases only.")
+    return 1 if bad else 0
+
+
 if __name__ == "__main__":
     # Set here, not at import: this module is also imported for its functions, and an import must not change
     # its caller's output. Run directly with output redirected on Windows, Python writes in the code page
@@ -237,9 +322,24 @@ if __name__ == "__main__":
             _stream.reconfigure(encoding="utf-8")
     if len(sys.argv) < 2:
         print(__doc__.strip().splitlines()[0])
-        print("\nusage: python ligature_and_encoding.py <corpus-dir> [--calibrate]")
+        print("\nusage: python ligature_and_encoding.py <corpus-dir> [--calibrate | --mixed-script [--full]]")
+        print("       python ligature_and_encoding.py --self-test")
         sys.exit(0)
+    if sys.argv[1] == "--self-test":
+        sys.exit(self_test())
     root = sys.argv[1]
+    if "--mixed-script" in sys.argv:
+        rows = scan_mixed_script(root)
+        n = sum(len(h) for _, h in rows)
+        n_sugg = sum(1 for _, h in rows for x in h if x[2])
+        print(f"words mixing Latin with Greek or Cyrillic letters: {n} in {len(rows)} file(s); "
+              f"{n_sugg} of them are look-alikes only (a Latin reading is suggested)")
+        print("nothing is rewritten: check each against the page image before replacing")
+        for p, hits in rows:
+            print(f"  {len(hits):4d}  {p.name}")
+            for off, w, s in (hits if "--full" in sys.argv else hits[:5]):
+                print(f"        at {off}: {w!r} -> {s!r}" if s else f"        at {off}: {w!r} (not look-alikes only)")
+        sys.exit(0)
     calibrate = "--calibrate" in sys.argv
     rows = scan_corpus(root, flag_permille=0.0 if calibrate else GARBLE_FLAG_PERMILLE)
     if calibrate:
